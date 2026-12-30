@@ -1,3 +1,10 @@
+import heroDeskDayImg from '../assets/images/hero_minecraft_desk_1798625596471.jpg';
+import heroDeskNightImg from '../assets/images/hero_minecraft_desk_night_1798626461430.jpg';
+import projectTimerDayImg from '../assets/images/project_minecraft_timer_1798625594706.jpg';
+import projectTimerNightImg from '../assets/images/project_minecraft_timer_night_1798626463414.jpg';
+import projectEventDayImg from '../assets/images/project_minecraft_event_1798625595709.jpg';
+import projectEventNightImg from '../assets/images/project_minecraft_event_night_1798626463247.jpg';
+
 export type SectionId =
   | 'home'
   | 'new-year'
@@ -48,9 +55,9 @@ export const PROFILE = {
   heroLead:
     '我正在探索學習AI的各種使用，希望和興趣相投的同學們交流。',
   heroImage: {
-    src: '/src/assets/images/hero_minecraft_desk_1798625596471.jpg',
+    src: heroDeskDayImg,
     alt: '陽光灑進橡木小屋的麥塊風格方塊書桌，窗外可見草方塊、白樺樹與方塊雲朵。',
-    nightSrc: '/src/assets/images/hero_minecraft_desk_night_1798626461430.jpg',
+    nightSrc: heroDeskNightImg,
     nightAlt: '夜晚星光與方塊月亮照進橡木小屋，火把與燈籠暖光照亮麥塊風格方塊書桌。',
   },
   aboutSubtitle: '玩家資訊與探索目標',
@@ -100,9 +107,9 @@ export const PROFILE = {
       title: '待補',
       summary: '待補',
       focus: '待補',
-      imageSrc: '/src/assets/images/project_minecraft_timer_1798625594706.jpg',
+      imageSrc: projectTimerDayImg,
       imageAlt: '麥塊風格橡木工作桌上的方塊沙漏、發光燈籠與空白書本。',
-      nightImageSrc: '/src/assets/images/project_minecraft_timer_night_1798626463414.jpg',
+      nightImageSrc: projectTimerNightImg,
       nightImageAlt: '夜晚窗外掛著星空與方塊月亮，暖黃燈籠照亮橡木工作桌上的沙漏與書本。',
       linkStatus: '待補',
     },
@@ -112,9 +119,9 @@ export const PROFILE = {
       title: '待補',
       summary: '待補',
       focus: '待補',
-      imageSrc: '/src/assets/images/project_minecraft_event_1798625595709.jpg',
+      imageSrc: projectEventDayImg,
       imageAlt: '麥塊風格草地聚會區，有木製告示牌、燈籠與野餐墊。',
-      nightImageSrc: '/src/assets/images/project_minecraft_event_night_1798626463247.jpg',
+      nightImageSrc: projectEventNightImg,
       nightImageAlt: '夜晚星空與方塊月亮下的麥塊村莊草地，燈籠與小屋窗光溫暖照亮告示牌與野餐墊。',
       linkStatus: '待補',
     },

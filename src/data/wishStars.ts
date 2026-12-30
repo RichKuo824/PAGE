@@ -1,4 +1,4 @@
-import {clampTextByGraphemes} from './postcardData';
+import {clampTextByGraphemes, countGraphemes} from './postcardData';
 
 export const WISH_STORAGE_KEY = 'gdgoc_newyear_wishes_v1';
 export const MAX_WISH_COUNT = 20;
@@ -108,13 +108,14 @@ export function getSignPalette(colorId?: SignColorId): SignColorPalette {
 }
 
 export interface WishStar {
-  id: string;
+  id: string; // Opaque client key (never a raw Firebase UID)
   text: string;
   createdAt: number;
   xPct: number; // 8..92 across the tree canopy
-  yPct: number; // 24..72 hanging beneath canopy branches
+  yPct: number; // 22..68 hanging beneath canopy branches
   signColor: SignColorId;
   tiltDeg: number; // -7..7
+  isMine?: boolean;
 }
 
 // 20 natural hanging positions across the wishing tree canopy (left, center, right branches)
@@ -146,11 +147,76 @@ export function pickStarPosition(indexSeed: number): {xPct: number; yPct: number
 }
 
 function hashString(str: string): number {
-  let h = 0;
+  let h = 2166136261;
   for (let i = 0; i < str.length; i++) {
-    h = (h * 31 + str.charCodeAt(i)) >>> 0;
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
   }
-  return h;
+  return h >>> 0;
+}
+
+/**
+ * Produces an opaque, non-reversible client key so raw Firebase UIDs
+ * never appear in React keys, DOM attributes, or visible text.
+ */
+export function makeOpaqueWishKey(rawSeed: string): string {
+  const h1 = hashString(rawSeed).toString(16).padStart(8, '0');
+  const h2 = hashString(`tree:${rawSeed}:2027`).toString(16).padStart(8, '0');
+  return `sign-${h1}${h2}`;
+}
+
+export function deriveSignVisuals(
+  rawSeed: string,
+  usedSlotIndices?: Set<number>,
+): {
+  signColor: SignColorId;
+  xPct: number;
+  yPct: number;
+  tiltDeg: number;
+  slotIndex: number;
+} {
+  const h = hashString(rawSeed);
+  const hAlt = hashString(`alt:${rawSeed}`);
+  let slotIndex = h % TREE_SIGN_SLOTS.length;
+
+  if (usedSlotIndices && usedSlotIndices.size < TREE_SIGN_SLOTS.length) {
+    while (usedSlotIndices.has(slotIndex)) {
+      slotIndex = (slotIndex + 1) % TREE_SIGN_SLOTS.length;
+    }
+    usedSlotIndices.add(slotIndex);
+  }
+
+  const baseSlot = TREE_SIGN_SLOTS[slotIndex];
+  const jitterX = Math.round((((hAlt % 33) - 16) / 10) * 10) / 10;
+  const jitterY = Math.round(((((hAlt >>> 5) % 35) - 17) / 10) * 10) / 10;
+  const xPct = Math.max(8, Math.min(92, Math.round((baseSlot.xPct + jitterX) * 10) / 10));
+  const yPct = Math.max(22, Math.min(68, Math.round((baseSlot.yPct + jitterY) * 10) / 10));
+  const signColor = SIGN_COLOR_PALETTES[(h >>> 4) % SIGN_COLOR_PALETTES.length].id;
+  const tiltDeg = ((h >>> 8) % 13) - 6;
+
+  return {signColor, xPct, yPct, tiltDeg, slotIndex};
+}
+
+/**
+ * Counts Unicode code points (matching Firestore Rules `string.size()` behavior).
+ */
+export function countWishCodePoints(text: string): number {
+  return Array.from(text).length;
+}
+
+/**
+ * Clamps input so both grapheme count AND Unicode code point length stay <= MAX_WISH_LENGTH.
+ * Ensures 100% validation synchronicity with firebase-blueprint.json & firestore.rules.
+ */
+export function clampWishText(raw: string, max: number = MAX_WISH_LENGTH): string {
+  const graphemeClamped = clampTextByGraphemes(raw, max);
+  const points = Array.from(graphemeClamped);
+  if (points.length <= max) return graphemeClamped;
+  return points.slice(0, max).join('');
+}
+
+export function getWishCharCount(text: string): number {
+  return Math.max(countGraphemes(text), countWishCodePoints(text));
 }
 
 export function createWishStar(
@@ -160,7 +226,8 @@ export function createWishStar(
   const trimmed = rawText.trim();
   if (!trimmed) return null;
 
-  const safeText = clampTextByGraphemes(trimmed, MAX_WISH_LENGTH);
+  const safeText = clampWishText(trimmed, MAX_WISH_LENGTH);
+  if (!safeText.trim()) return null;
 
   // Pick a random unoccupied branch slot across the wishing tree
   const usedSlots = new Set(existing.map((w) => `${w.xPct},${w.yPct}`));
@@ -194,6 +261,7 @@ export function createWishStar(
     yPct,
     signColor: chosenColor,
     tiltDeg,
+    isMine: true,
   };
 }
 
@@ -235,7 +303,7 @@ export function loadWishStars(): WishStar[] {
 
         valid.push({
           id: rawItem.id,
-          text: clampTextByGraphemes(rawItem.text.trim(), MAX_WISH_LENGTH),
+          text: clampWishText(rawItem.text.trim(), MAX_WISH_LENGTH),
           createdAt: rawItem.createdAt,
           xPct:
             typeof rawItem.xPct === 'number' &&
@@ -256,6 +324,7 @@ export function loadWishStars(): WishStar[] {
             rawItem.tiltDeg <= 12
               ? rawItem.tiltDeg
               : ((h % 13) - 6),
+          isMine: true,
         });
       }
       if (valid.length >= MAX_WISH_COUNT) break;

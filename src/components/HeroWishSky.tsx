@@ -2,8 +2,11 @@ import {useEffect, useRef, useState} from 'react';
 import {Trash2} from 'lucide-react';
 import {getSignPalette, type WishStar} from '../data/wishStars';
 
+export type WishSyncMode = 'connecting' | 'cloud' | 'local' | 'error';
+
 interface HeroWishSkyProps {
   wishes: WishStar[];
+  syncMode: WishSyncMode;
   launchingWishId: string | null;
   focusedWishId: string | null;
   onDeleteWish: (id: string) => void;
@@ -25,6 +28,7 @@ function formatWishDate(ts: number): string {
 
 export function HeroWishSky({
   wishes,
+  syncMode,
   launchingWishId,
   focusedWishId,
   onDeleteWish,
@@ -100,7 +104,10 @@ export function HeroWishSky({
           麥塊祈願樹 · {wishes.length} 面告示牌
         </span>
         <span className="text-[11px] text-[#4d5e48] dark:text-[#b2bee3]">
-          目前只有自己看得到
+          {syncMode === 'cloud' && '雲端同步中 · 公開共賞（最新 20 則）'}
+          {syncMode === 'connecting' && '雲端連線中…'}
+          {syncMode === 'local' && '本機模式 · 雲端未連線（目前只有自己看得到）'}
+          {syncMode === 'error' && '雲端暫時無法讀取 · 目前顯示本機資料'}
         </span>
       </div>
 
@@ -190,11 +197,13 @@ export function HeroWishSky({
           </g>
         </svg>
 
-        {/* Empty state hint resting cleanly on the grass line */}
+        {/* Empty / connecting state hint resting cleanly on the grass line */}
         {wishes.length === 0 && (
           <div className="pointer-events-none absolute inset-x-0 bottom-4 flex justify-center px-3">
             <span className="border border-[#4a3928] bg-[#fffaf0]/92 px-3 py-1 text-center text-xs text-[#3b2c1d] dark:border-[#1a1f36] dark:bg-[#1a2142]/92 dark:text-[#e6eaf7]">
-              滑到下方「關於我」寫下新年願望，祈願樹就會掛上彩色麥塊告示牌！
+              {syncMode === 'connecting'
+                ? '正在讀取祈願樹上的告示牌…'
+                : '滑到下方「關於我」寫下新年願望，祈願樹就會掛上彩色麥塊告示牌！'}
             </span>
           </div>
         )}
@@ -329,34 +338,43 @@ export function HeroWishSky({
               shownWish.xPct,
             )}`}
           >
-            <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-medium text-[#69523b] dark:text-[#c7cee8]">
-              <span
-                className="inline-block h-3 w-3 border"
-                style={{
-                  backgroundColor: shownPalette.base,
-                  borderColor: shownPalette.border,
-                }}
-                aria-hidden="true"
-              />
-              <span>{shownPalette.label}</span>
+            <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px] font-medium text-[#69523b] dark:text-[#c7cee8]">
+              <span className="inline-flex items-center gap-1.5">
+                <span
+                  className="inline-block h-3 w-3 border"
+                  style={{
+                    backgroundColor: shownPalette.base,
+                    borderColor: shownPalette.border,
+                  }}
+                  aria-hidden="true"
+                />
+                <span>{shownPalette.label}</span>
+              </span>
+              {syncMode === 'cloud' && shownWish.isMine && (
+                <span className="font-semibold text-[#2d6a2d] dark:text-[#98e082]">
+                  我的願望
+                </span>
+              )}
             </div>
             <p className="break-words text-sm leading-[1.65]">{shownWish.text}</p>
             <div className="mt-2 flex items-center justify-between gap-2 border-t border-[#d4c4a8] pt-2 text-[11px] text-[#6e5a44] dark:border-[#3b4675] dark:text-[#c4cce8]">
               <span className="tabular-nums">{formatWishDate(shownWish.createdAt)}</span>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onDeleteWish(shownWish.id);
-                  setActiveWishId(null);
-                  setPinnedWishId(null);
-                  onClearFocusedWish();
-                }}
-                className="inline-flex items-center gap-1 border border-[#a84239] bg-[#fae3e1] px-2 py-0.5 text-[11px] font-medium text-[#8a231b] hover:bg-[#f5cfcc] dark:border-[#7c3737] dark:bg-[#3b1c20] dark:text-[#ffb4ab] dark:hover:bg-[#52242a]"
-              >
-                <Trash2 className="h-3 w-3" aria-hidden="true" />
-                <span>刪除</span>
-              </button>
+              {(syncMode !== 'cloud' || shownWish.isMine) && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onDeleteWish(shownWish.id);
+                    setActiveWishId(null);
+                    setPinnedWishId(null);
+                    onClearFocusedWish();
+                  }}
+                  className="inline-flex items-center gap-1 border border-[#a84239] bg-[#fae3e1] px-2 py-0.5 text-[11px] font-medium text-[#8a231b] hover:bg-[#f5cfcc] dark:border-[#7c3737] dark:bg-[#3b1c20] dark:text-[#ffb4ab] dark:hover:bg-[#52242a]"
+                >
+                  <Trash2 className="h-3 w-3" aria-hidden="true" />
+                  <span>刪除</span>
+                </button>
+              )}
             </div>
           </div>
         )}

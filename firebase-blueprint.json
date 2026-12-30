@@ -1,0 +1,31 @@
+{
+  "entities": {
+    "Wish": {
+      "title": "Wish",
+      "description": "Public New Year wish displayed on the Minecraft Wishing Tree. Contains zero PII.",
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string",
+          "description": "Plain-text New Year wish message (non-blank, 1 to 40 characters).",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-assigned Firestore timestamp (request.time)."
+        }
+      },
+      "required": ["text", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/wishes/{userId}": {
+      "schema": {
+        "$ref": "#/entities/Wish"
+      },
+      "description": "Public Wishing Tree signs keyed by the author's Firebase Auth UID (one wish per account, immutable after creation; owner may delete and resubmit)."
+    }
+  }
+}

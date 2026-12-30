@@ -1,0 +1,66 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: deny all reads and writes by default.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Strict validation blueprint matching firebase-blueprint.json (Wish entity).
+    // Fields permitted ONLY: text (1-40 chars, non-blank) and createdAt (server timestamp).
+    // Zero PII (no name, email, phone, address, or UID field) is permitted in this document.
+    function isValidWish(data) {
+      return data.keys().hasAll(['text', 'createdAt'])
+        && data.keys().hasOnly(['text', 'createdAt'])
+        && data.text is string
+        && data.text.size() >= 1
+        && data.text.size() <= 40
+        && data.text.trim().size() >= 1
+        && data.createdAt is timestamp;
+    }
+
+    // Public New Year Wishing Tree (one wish per verified Google account, doc ID = UID).
+    match /wishes/{userId} {
+      // Public visitors can read wishes (no PII is stored in this collection).
+      allow get: if isValidId(userId);
+      allow list: if request.query.limit != null && request.query.limit <= 20;
+
+      // Verified Google users may create only their own wish with server timestamp.
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidWish(incoming())
+        && incoming().createdAt == request.time;
+
+      // Immutable: updates are rejected; delete and recreate instead.
+      allow update: if false;
+
+      // Only the author (matching UID) may delete their own wish.
+      allow delete: if isOwner(userId) && isValidId(userId);
+    }
+  }
+}

@@ -1,4 +1,10 @@
 import {useCallback, useEffect, useState} from 'react';
+import {
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+  type User,
+} from 'firebase/auth';
 import {ArrowUp} from 'lucide-react';
 import {Navbar, type ThemeMode} from './components/Navbar';
 import {MinecraftBlockIcon} from './components/MinecraftBlockIcon';
@@ -9,10 +15,18 @@ import {PostcardWorkshop} from './components/PostcardWorkshop';
 import {AdventCalendar} from './components/AdventCalendar';
 import {SnowfallOverlay} from './components/SnowfallOverlay';
 import {PageSpawnerOverlay} from './components/PageSpawnerOverlay';
-import {HeroWishSky} from './components/HeroWishSky';
+import {HeroWishSky, type WishSyncMode} from './components/HeroWishSky';
 import {WishStarComposer} from './components/WishStarComposer';
 import {WarmImage} from './components/WarmImage';
 import {NAV_ITEMS, PROFILE, type SectionId} from './data/profile';
+import {auth, googleProvider, testConnection} from './lib/firebase';
+import {
+  deleteCloudWish,
+  fetchMyCloudWish,
+  getFriendlyWishErrorMessage,
+  submitCloudWish,
+  subscribePublicWishes,
+} from './data/wishService';
 import {
   appendWishStar,
   createWishStar,
@@ -26,34 +40,212 @@ export default function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [themeMode, setThemeMode] = useState<ThemeMode>('day');
   const [snowEnabled, setSnowEnabled] = useState(false);
-  const [wishes, setWishes] = useState<WishStar[]>(() => loadWishStars());
+
+  // Local wishes used ONLY when cloud is offline / unavailable
+  const [localWishes, setLocalWishes] = useState<WishStar[]>(() => loadWishStars());
+  const [cloudWishes, setCloudWishes] = useState<WishStar[]>([]);
+  const [myCloudWish, setMyCloudWish] = useState<WishStar | null>(null);
+  const [syncMode, setSyncMode] = useState<WishSyncMode>('connecting');
+  const [cloudAttempt, setCloudAttempt] = useState(0);
+
+  const [authReady, setAuthReady] = useState(false);
+  const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [isSubmittingWish, setIsSubmittingWish] = useState(false);
+  const [isDeletingWish, setIsDeletingWish] = useState(false);
+  const [wishError, setWishError] = useState<string | null>(null);
+
   const [launchingWishId, setLaunchingWishId] = useState<string | null>(null);
   const [focusedWishId, setFocusedWishId] = useState<string | null>(null);
 
   const isNight = themeMode === 'night';
+  const wishes = syncMode === 'cloud' ? cloudWishes : localWishes;
+  const userUid = currentUser?.uid ?? null;
 
   useEffect(() => {
-    saveWishStars(wishes);
-  }, [wishes]);
+    saveWishStars(localWishes);
+  }, [localWishes]);
+
+  // Auth readiness listener (Google Sign-In only)
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(
+      auth,
+      (user) => {
+        setCurrentUser(user);
+        setAuthReady(true);
+      },
+      () => {
+        setCurrentUser(null);
+        setAuthReady(true);
+      },
+    );
+    return unsubscribe;
+  }, []);
+
+  // Startup Firestore connectivity check + live bounded subscription (limit 20)
+  useEffect(() => {
+    let active = true;
+    let unsubscribeWishes: (() => void) | null = null;
+
+    setSyncMode('connecting');
+
+    void (async () => {
+      const status = await testConnection();
+      if (!active) return;
+
+      if (status === 'offline') {
+        setSyncMode('local');
+        return;
+      }
+
+      unsubscribeWishes = subscribePublicWishes(
+        userUid,
+        (items) => {
+          if (!active) return;
+          setCloudWishes(items);
+          setSyncMode('cloud');
+          const mine = items.find((w) => w.isMine);
+          if (mine) {
+            setMyCloudWish(mine);
+          } else if (!userUid) {
+            setMyCloudWish(null);
+          }
+        },
+        () => {
+          if (!active) return;
+          setSyncMode('error');
+        },
+      );
+    })();
+
+    return () => {
+      active = false;
+      if (unsubscribeWishes) unsubscribeWishes();
+    };
+  }, [userUid, cloudAttempt]);
+
+  // One-time read on sign-in to check if the user already has a wish (even past top 20)
+  useEffect(() => {
+    if (syncMode !== 'cloud' || !userUid) {
+      if (!userUid) setMyCloudWish(null);
+      return;
+    }
+
+    let active = true;
+    void fetchMyCloudWish(userUid)
+      .then((mine) => {
+        if (!active) return;
+        setMyCloudWish(mine);
+      })
+      .catch(() => {
+        // Keep current visible state; errors surface when user attempts to write/delete
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [syncMode, userUid]);
+
+  const handleSignIn = useCallback(async () => {
+    setAuthBusy(true);
+    setWishError(null);
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (error) {
+      setWishError(getFriendlyWishErrorMessage(error));
+    } finally {
+      setAuthBusy(false);
+    }
+  }, []);
+
+  const handleSignOut = useCallback(async () => {
+    setAuthBusy(true);
+    setWishError(null);
+    try {
+      await signOut(auth);
+      setMyCloudWish(null);
+    } catch (error) {
+      setWishError(getFriendlyWishErrorMessage(error));
+    } finally {
+      setAuthBusy(false);
+    }
+  }, []);
+
+  const handleRetryCloud = useCallback(() => {
+    setWishError(null);
+    setCloudAttempt((n) => n + 1);
+  }, []);
+
+  const handleClearWishError = useCallback(() => {
+    setWishError(null);
+  }, []);
 
   const handleAddWish = useCallback(
-    (text: string): WishStar | null => {
-      const created = createWishStar(text, wishes);
+    async (text: string): Promise<WishStar | null> => {
+      setWishError(null);
+
+      if (syncMode === 'cloud') {
+        if (!userUid) {
+          setWishError('請先使用 Google 登入後再送出願望。');
+          return null;
+        }
+        setIsSubmittingWish(true);
+        try {
+          const created = await submitCloudWish(userUid, text);
+          setMyCloudWish(created);
+          setLaunchingWishId(created.id);
+          window.setTimeout(() => {
+            setLaunchingWishId((cur) => (cur === created.id ? null : cur));
+          }, 1100);
+          return created;
+        } catch (error) {
+          setWishError(getFriendlyWishErrorMessage(error));
+          return null;
+        } finally {
+          setIsSubmittingWish(false);
+        }
+      }
+
+      // Honest local fallback (only when cloud is offline or erroring)
+      const created = createWishStar(text, localWishes);
       if (!created) return null;
-      setWishes((prev) => appendWishStar(prev, created));
+      setLocalWishes((prev) => appendWishStar(prev, created));
       setLaunchingWishId(created.id);
       window.setTimeout(() => {
         setLaunchingWishId((cur) => (cur === created.id ? null : cur));
       }, 1100);
       return created;
     },
-    [wishes],
+    [syncMode, userUid, localWishes],
   );
 
-  const handleDeleteWish = useCallback((id: string) => {
-    setWishes((prev) => prev.filter((item) => item.id !== id));
-    setFocusedWishId((cur) => (cur === id ? null : cur));
-  }, []);
+  const handleDeleteWish = useCallback(
+    async (id: string) => {
+      setWishError(null);
+
+      if (syncMode === 'cloud') {
+        if (!userUid) {
+          setWishError('請先登入 Google 帳號才能刪除自己的願望。');
+          return;
+        }
+        setIsDeletingWish(true);
+        try {
+          await deleteCloudWish(userUid);
+          setMyCloudWish(null);
+          setFocusedWishId((cur) => (cur === id ? null : cur));
+        } catch (error) {
+          setWishError(getFriendlyWishErrorMessage(error));
+        } finally {
+          setIsDeletingWish(false);
+        }
+        return;
+      }
+
+      setLocalWishes((prev) => prev.filter((item) => item.id !== id));
+      setFocusedWishId((cur) => (cur === id ? null : cur));
+    },
+    [syncMode, userUid],
+  );
 
   const handleClearFocusedWish = useCallback(() => {
     setFocusedWishId(null);
@@ -174,9 +366,12 @@ export default function App() {
         >
           <HeroWishSky
             wishes={wishes}
+            syncMode={syncMode}
             launchingWishId={launchingWishId}
             focusedWishId={focusedWishId}
-            onDeleteWish={handleDeleteWish}
+            onDeleteWish={(id) => {
+              void handleDeleteWish(id);
+            }}
             onClearFocusedWish={handleClearFocusedWish}
           />
 
@@ -293,9 +488,21 @@ export default function App() {
 
           <WishStarComposer
             wishes={wishes}
+            syncMode={syncMode}
+            authReady={authReady}
+            isSignedIn={Boolean(currentUser)}
+            myCloudWish={myCloudWish}
+            isSubmitting={isSubmittingWish}
+            isDeleting={isDeletingWish}
+            authBusy={authBusy}
+            errorMessage={wishError}
+            onSignIn={handleSignIn}
+            onSignOut={handleSignOut}
+            onRetryCloud={handleRetryCloud}
             onAddWish={handleAddWish}
             onDeleteWish={handleDeleteWish}
             onViewInSky={handleViewWishInSky}
+            onClearError={handleClearWishError}
           />
         </section>
 
