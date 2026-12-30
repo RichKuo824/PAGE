@@ -4,6 +4,7 @@ import {MiningGame} from './games/MiningGame';
 import {CraftingGame} from './games/CraftingGame';
 import {BuilderGame} from './games/BuilderGame';
 import type {ThemeMode} from './Navbar';
+import type {WishSyncMode} from './HeroWishSky';
 
 type GameTab = 'mining' | 'crafting' | 'builder';
 
@@ -15,9 +16,21 @@ const GAME_TABS: {id: GameTab; label: string}[] = [
 
 interface MinecraftArcadeProps {
   themeMode: ThemeMode;
+  userUid: string | null;
+  syncMode: WishSyncMode;
+  authReady: boolean;
+  authBusy: boolean;
+  onSignIn: () => Promise<void>;
 }
 
-export function MinecraftArcade({themeMode}: MinecraftArcadeProps) {
+export function MinecraftArcade({
+  themeMode,
+  userUid,
+  syncMode,
+  authReady,
+  authBusy,
+  onSignIn,
+}: MinecraftArcadeProps) {
   const [activeTab, setActiveTab] = useState<GameTab>('mining');
   const [soundEnabled, setSoundEnabled] = useState(true);
 
@@ -64,7 +77,16 @@ export function MinecraftArcade({themeMode}: MinecraftArcadeProps) {
       </div>
 
       {activeTab === 'mining' && <MiningGame soundEnabled={soundEnabled} />}
-      {activeTab === 'crafting' && <CraftingGame soundEnabled={soundEnabled} />}
+      {activeTab === 'crafting' && (
+        <CraftingGame
+          soundEnabled={soundEnabled}
+          userUid={userUid}
+          syncMode={syncMode}
+          authReady={authReady}
+          authBusy={authBusy}
+          onSignIn={onSignIn}
+        />
+      )}
       {activeTab === 'builder' && (
         <BuilderGame soundEnabled={soundEnabled} themeMode={themeMode} />
       )}

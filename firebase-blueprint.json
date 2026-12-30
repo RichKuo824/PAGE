@@ -18,6 +18,67 @@
         }
       },
       "required": ["text", "createdAt"]
+    },
+    "CraftingScore": {
+      "title": "CraftingScore",
+      "description": "Public Crafting Trial best-time leaderboard entry keyed by user UID. Contains zero email/phone/address PII.",
+      "type": "object",
+      "properties": {
+        "nickname": {
+          "type": "string",
+          "description": "Player-chosen public nickname (non-blank, 1 to 16 characters).",
+          "minLength": 1,
+          "maxLength": 16
+        },
+        "bestTimeMs": {
+          "type": "number",
+          "description": "Fastest completion time for all 7 recipes in milliseconds (3000 to 3600000)."
+        },
+        "completedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-assigned Firestore timestamp (request.time)."
+        }
+      },
+      "required": ["nickname", "bestTimeMs", "completedAt"]
+    },
+    "OreCounts": {
+      "title": "OreCounts",
+      "description": "Strict map of mined Minecraft ore counts.",
+      "type": "object",
+      "properties": {
+        "coal": { "type": "integer" },
+        "iron": { "type": "integer" },
+        "gold": { "type": "integer" },
+        "diamond": { "type": "integer" },
+        "emerald": { "type": "integer" }
+      },
+      "required": ["coal", "iron", "gold", "diamond", "emerald"]
+    },
+    "PlayerBackpack": {
+      "title": "PlayerBackpack",
+      "description": "Private Adventure Backpack stats persisted per authenticated Google user.",
+      "type": "object",
+      "properties": {
+        "xp": {
+          "type": "integer",
+          "description": "Total accumulated XP (0 to 10000000)."
+        },
+        "kills": {
+          "type": "integer",
+          "description": "Total defeated mobs (0 to 1000000)."
+        },
+        "ores": {
+          "$ref": "#/entities/OreCounts",
+          "description": "Mined ore counts for coal, iron, gold, diamond, and emerald."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-assigned Firestore timestamp (request.time)."
+        }
+      },
+      "required": ["xp", "kills", "ores", "updatedAt"]
     }
   },
   "firestore": {
@@ -26,6 +87,18 @@
         "$ref": "#/entities/Wish"
       },
       "description": "Public Wishing Tree signs keyed by the author's Firebase Auth UID (one wish per account, immutable after creation; owner may delete and resubmit)."
+    },
+    "/craftingLeaderboard/{userId}": {
+      "schema": {
+        "$ref": "#/entities/CraftingScore"
+      },
+      "description": "Public live leaderboard for Crafting Trial 7-recipe speedruns (one best record per verified Google account)."
+    },
+    "/playerBackpacks/{userId}": {
+      "schema": {
+        "$ref": "#/entities/PlayerBackpack"
+      },
+      "description": "Private Adventure Backpack progress (XP, kills, ore counts) accessible strictly by the owning verified Google user."
     }
   }
 }

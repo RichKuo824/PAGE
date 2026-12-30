@@ -346,7 +346,13 @@ export default function App() {
   return (
     <div className="mc-canvas min-h-screen text-cocoa">
       <SnowfallOverlay enabled={snowEnabled} />
-      <PageSpawnerOverlay />
+      <PageSpawnerOverlay
+        userUid={userUid}
+        syncMode={syncMode}
+        authReady={authReady}
+        authBusy={authBusy}
+        onSignIn={handleSignIn}
+      />
       <Navbar
         brandName={PROFILE.name}
         activeSection={activeSection}
@@ -638,7 +644,14 @@ export default function App() {
             </p>
           </div>
 
-          <MinecraftArcade themeMode={themeMode} />
+          <MinecraftArcade
+            themeMode={themeMode}
+            userUid={userUid}
+            syncMode={syncMode}
+            authReady={authReady}
+            authBusy={authBusy}
+            onSignIn={handleSignIn}
+          />
         </section>
 
         {/* 聯絡 */}

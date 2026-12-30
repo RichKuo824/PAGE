@@ -1,5 +1,5 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
-import {Eye, EyeOff, Package, X} from 'lucide-react';
+import {Cloud, CloudOff, Eye, EyeOff, Loader2, LogIn, Package, X} from 'lucide-react';
 import {
   MOB_LIST,
   ORE_LIST,
@@ -8,6 +8,17 @@ import {
   type SpawnMobKind,
   type SpawnOreKind,
 } from './SpawnerSprites';
+import type {WishSyncMode} from './HeroWishSky';
+import {
+  DEFAULT_LOOT_STATS,
+  areLootStatsEqual,
+  fetchCloudBackpack,
+  getFriendlyBackpackError,
+  mergeLootStats,
+  sanitizeLootStats,
+  saveCloudBackpack,
+  type PlayerLootStats,
+} from '../data/backpackService';
 import {
   playBreakSound,
   playCraftSuccessSound,
@@ -57,18 +68,6 @@ interface FloatDrop {
   oreColor?: string;
 }
 
-interface PlayerLootStats {
-  xp: number;
-  kills: number;
-  ores: Record<SpawnOreKind, number>;
-}
-
-const DEFAULT_STATS: PlayerLootStats = {
-  xp: 0,
-  kills: 0,
-  ores: {coal: 0, iron: 0, gold: 0, diamond: 0, emerald: 0},
-};
-
 const SAFE_SPAWN_SLOTS: Array<{xPct: number; yPct: number}> = [
   {xPct: 4.5, yPct: 24},
   {xPct: 95.5, yPct: 26},
@@ -83,24 +82,13 @@ const SAFE_SPAWN_SLOTS: Array<{xPct: number; yPct: number}> = [
 ];
 
 function loadStats(): PlayerLootStats {
-  if (typeof window === 'undefined') return DEFAULT_STATS;
+  if (typeof window === 'undefined') return DEFAULT_LOOT_STATS;
   try {
     const raw = window.localStorage.getItem(LOOT_STORAGE_KEY);
-    if (!raw) return DEFAULT_STATS;
-    const p = JSON.parse(raw) as Partial<PlayerLootStats>;
-    return {
-      xp: typeof p.xp === 'number' && p.xp >= 0 ? p.xp : 0,
-      kills: typeof p.kills === 'number' && p.kills >= 0 ? p.kills : 0,
-      ores: {
-        coal: typeof p.ores?.coal === 'number' ? p.ores.coal : 0,
-        iron: typeof p.ores?.iron === 'number' ? p.ores.iron : 0,
-        gold: typeof p.ores?.gold === 'number' ? p.ores.gold : 0,
-        diamond: typeof p.ores?.diamond === 'number' ? p.ores.diamond : 0,
-        emerald: typeof p.ores?.emerald === 'number' ? p.ores.emerald : 0,
-      },
-    };
+    if (!raw) return DEFAULT_LOOT_STATS;
+    return sanitizeLootStats(JSON.parse(raw));
   } catch {
-    return DEFAULT_STATS;
+    return DEFAULT_LOOT_STATS;
   }
 }
 
@@ -209,7 +197,33 @@ function BlockCrackOverlay({progress}: {progress: number}) {
   );
 }
 
-export function PageSpawnerOverlay() {
+interface PageSpawnerOverlayProps {
+  userUid: string | null;
+  syncMode: WishSyncMode;
+  authReady: boolean;
+  authBusy: boolean;
+  onSignIn: () => Promise<void>;
+}
+
+function hasAnyLoot(s: PlayerLootStats): boolean {
+  return (
+    s.xp > 0 ||
+    s.kills > 0 ||
+    s.ores.coal > 0 ||
+    s.ores.iron > 0 ||
+    s.ores.gold > 0 ||
+    s.ores.diamond > 0 ||
+    s.ores.emerald > 0
+  );
+}
+
+export function PageSpawnerOverlay({
+  userUid,
+  syncMode,
+  authReady,
+  authBusy,
+  onSignIn,
+}: PageSpawnerOverlayProps) {
   const [enabled, setEnabled] = useState(true);
   const [bagOpen, setBagOpen] = useState(false);
   const [stats, setStats] = useState<PlayerLootStats>(() => loadStats());
@@ -222,6 +236,17 @@ export function PageSpawnerOverlay() {
   });
   const [bursts, setBursts] = useState<BurstFx[]>([]);
   const [drops, setDrops] = useState<FloatDrop[]>([]);
+
+  // Cloud backpack sync state
+  const [bagSyncState, setBagSyncState] = useState<
+    'local' | 'loading' | 'saving' | 'synced' | 'error'
+  >('local');
+  const [bagSyncError, setBagSyncError] = useState<string | null>(null);
+  const hydratedUidRef = useRef<string | null>(null);
+  const lastSavedRef = useRef<PlayerLootStats | null>(null);
+  const saveTimerRef = useRef<number | null>(null);
+  const statsRef = useRef<PlayerLootStats>(stats);
+  statsRef.current = stats;
 
   // Hold-to-mine state
   const [miningUid, setMiningUid] = useState<string | null>(null);
@@ -242,6 +267,128 @@ export function PageSpawnerOverlay() {
   useEffect(() => {
     saveStats(stats);
   }, [stats]);
+
+  // One-time cloud backpack restore & smart merge when signed in
+  useEffect(() => {
+    if (syncMode !== 'cloud' || !userUid) {
+      hydratedUidRef.current = null;
+      lastSavedRef.current = null;
+      setBagSyncState('local');
+      setBagSyncError(null);
+      return;
+    }
+
+    let active = true;
+    setBagSyncState('loading');
+    setBagSyncError(null);
+
+    void fetchCloudBackpack(userUid)
+      .then((cloud) => {
+        if (!active) return;
+        const currentLocal = statsRef.current;
+        const merged = cloud
+          ? mergeLootStats(currentLocal, cloud)
+          : sanitizeLootStats(currentLocal);
+
+        hydratedUidRef.current = userUid;
+        setStats(merged);
+
+        if (cloud && areLootStatsEqual(merged, cloud)) {
+          lastSavedRef.current = cloud;
+          setBagSyncState('synced');
+          return;
+        }
+
+        if (!cloud && !hasAnyLoot(merged)) {
+          lastSavedRef.current = merged;
+          setBagSyncState('synced');
+          return;
+        }
+
+        // Save merged progress back once if local was ahead of cloud
+        setBagSyncState('saving');
+        void saveCloudBackpack(userUid, merged)
+          .then(() => {
+            if (!active) return;
+            lastSavedRef.current = merged;
+            setBagSyncState('synced');
+          })
+          .catch((error) => {
+            if (!active) return;
+            setBagSyncState('error');
+            setBagSyncError(getFriendlyBackpackError(error));
+          });
+      })
+      .catch((error) => {
+        if (!active) return;
+        setBagSyncState('error');
+        setBagSyncError(getFriendlyBackpackError(error));
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [syncMode, userUid]);
+
+  // Debounced cloud backpack write (2s) whenever stats change after hydration
+  useEffect(() => {
+    if (syncMode !== 'cloud' || !userUid) return;
+    if (hydratedUidRef.current !== userUid) return;
+    if (lastSavedRef.current && areLootStatsEqual(stats, lastSavedRef.current)) {
+      return;
+    }
+
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+    }
+
+    setBagSyncState('saving');
+    saveTimerRef.current = window.setTimeout(() => {
+      saveTimerRef.current = null;
+      const snapshot = sanitizeLootStats(statsRef.current);
+      void saveCloudBackpack(userUid, snapshot)
+        .then(() => {
+          lastSavedRef.current = snapshot;
+          setBagSyncError(null);
+          setBagSyncState('synced');
+        })
+        .catch((error) => {
+          setBagSyncState('error');
+          setBagSyncError(getFriendlyBackpackError(error));
+        });
+    }, 2000);
+
+    return () => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+    };
+  }, [stats, syncMode, userUid]);
+
+  // Flush unsaved backpack stats when leaving/hiding tab
+  useEffect(() => {
+    const handleVisibilityChange = () => {
+      if (
+        document.visibilityState === 'hidden' &&
+        syncMode === 'cloud' &&
+        userUid &&
+        hydratedUidRef.current === userUid
+      ) {
+        const snapshot = sanitizeLootStats(statsRef.current);
+        if (!lastSavedRef.current || !areLootStatsEqual(snapshot, lastSavedRef.current)) {
+          lastSavedRef.current = snapshot;
+          void saveCloudBackpack(userUid, snapshot).catch(() => {
+            // Best-effort flush on tab hide
+          });
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [syncMode, userUid]);
 
   const stopMining = useCallback(() => {
     if (miningIntervalRef.current !== null) {
@@ -611,6 +758,53 @@ export function PageSpawnerOverlay() {
                   </span>
                 </div>
               ))}
+            </div>
+
+            <div className="mc-divider mt-2.5 border-t pt-2.5 text-[11px]">
+              {syncMode === 'cloud' && userUid ? (
+                <p className="inline-flex items-center gap-1.5 text-cocoa-muted">
+                  {(bagSyncState === 'loading' || bagSyncState === 'saving') && (
+                    <>
+                      <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                      <span>
+                        {bagSyncState === 'loading' ? '讀取雲端背包…' : '雲端同步中…'}
+                      </span>
+                    </>
+                  )}
+                  {bagSyncState === 'synced' && (
+                    <>
+                      <Cloud className="h-3 w-3 text-milk-accent" aria-hidden="true" />
+                      <span>已同步至帳號（下次登入自動載入）</span>
+                    </>
+                  )}
+                  {bagSyncState === 'error' && (
+                    <>
+                      <CloudOff className="h-3 w-3 text-[#b82520] dark:text-[#ff8a80]" aria-hidden="true" />
+                      <span className="text-[#b82520] dark:text-[#ff8a80]">
+                        {bagSyncError ?? '雲端同步失敗'}
+                      </span>
+                    </>
+                  )}
+                </p>
+              ) : syncMode === 'cloud' && !userUid ? (
+                <div className="space-y-1.5">
+                  <p className="text-cocoa-muted">未登入 · 紀錄僅存本機</p>
+                  <button
+                    type="button"
+                    disabled={authBusy || !authReady}
+                    onClick={() => void onSignIn()}
+                    className="mc-btn inline-flex min-h-[30px] w-full items-center justify-center gap-1 text-[11px] font-medium disabled:opacity-55"
+                  >
+                    <LogIn className="h-3 w-3" aria-hidden="true" />
+                    <span>登入 Google 同步背包</span>
+                  </button>
+                </div>
+              ) : (
+                <p className="inline-flex items-center gap-1.5 text-cocoa-muted">
+                  <CloudOff className="h-3 w-3" aria-hidden="true" />
+                  <span>本機模式 · 雲端未連線</span>
+                </p>
+              )}
             </div>
 
             <button

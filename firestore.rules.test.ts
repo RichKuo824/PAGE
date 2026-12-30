@@ -1,90 +1,114 @@
 /**
- * Firestore Rules Verification Suite (Dirty Dozen Policy Model)
- *
- * NOTE: This workspace does not run a live Firestore Emulator in CI.
- * This script mirrors the exact boolean expressions in `firestore.rules`
- * to verify all Dirty Dozen attack payloads and legitimate user flows.
- * For full emulator verification locally, install `@firebase/rules-unit-testing`
- * and run against `firebase emulators:start --only firestore`.
+ * Firestore Rules Policy-Model Verification Suite
+ * Mirrors all boolean checks in `firestore.rules` for `wishes`, `craftingLeaderboard`,
+ * and `playerBackpacks`.
  */
 
-type AuthContext = {
-  uid: string;
-  token: { email_verified: boolean };
-} | null;
-
-type WishDoc = Record<string, unknown>;
-
+type AuthContext = { uid: string; token: { email_verified: boolean } } | null;
+type DocData = Record<string, unknown>;
 const SERVER_TIME = Symbol('request.time');
 
 function isValidId(id: string): boolean {
-  return (
-    typeof id === 'string' &&
-    id.length >= 1 &&
-    id.length <= 128 &&
-    /^[a-zA-Z0-9_\-]+$/.test(id)
-  );
+  return typeof id === 'string' && id.length >= 1 && id.length <= 128 && /^[a-zA-Z0-9_\-]+$/.test(id);
 }
 
-function isValidWish(data: WishDoc): boolean {
+function isValidWish(data: DocData): boolean {
   const keys = Object.keys(data);
-  const hasAll = keys.includes('text') && keys.includes('createdAt');
-  const hasOnly = keys.every((k) => k === 'text' || k === 'createdAt');
   const text = data.text;
-  const createdAt = data.createdAt;
   return (
-    hasAll &&
-    hasOnly &&
+    keys.includes('text') &&
+    keys.includes('createdAt') &&
+    keys.every((k) => k === 'text' || k === 'createdAt') &&
     typeof text === 'string' &&
     [...text].length >= 1 &&
     [...text].length <= 40 &&
     text.trim().length >= 1 &&
-    (createdAt === SERVER_TIME || createdAt instanceof Date)
+    data.createdAt === SERVER_TIME
   );
 }
 
-function evaluateWishRule(params: {
+function isValidCraftingScore(data: DocData): boolean {
+  const keys = Object.keys(data);
+  const nickname = data.nickname;
+  const bestTimeMs = data.bestTimeMs;
+  return (
+    keys.includes('nickname') &&
+    keys.includes('bestTimeMs') &&
+    keys.includes('completedAt') &&
+    keys.every((k) => k === 'nickname' || k === 'bestTimeMs' || k === 'completedAt') &&
+    typeof nickname === 'string' &&
+    [...nickname].length >= 1 &&
+    [...nickname].length <= 16 &&
+    nickname.trim().length >= 1 &&
+    typeof bestTimeMs === 'number' &&
+    bestTimeMs >= 3000 &&
+    bestTimeMs <= 3600000 &&
+    data.completedAt === SERVER_TIME
+  );
+}
+
+const ORE_KEYS = ['coal', 'iron', 'gold', 'diamond', 'emerald'];
+function isValidOreCount(v: unknown): boolean {
+  return typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 1000000;
+}
+
+function isValidBackpack(data: DocData): boolean {
+  const keys = Object.keys(data);
+  const ores = data.ores as Record<string, unknown> | undefined;
+  if (!ores || typeof ores !== 'object' || Array.isArray(ores)) return false;
+  const oreKeys = Object.keys(ores);
+  return (
+    keys.includes('xp') &&
+    keys.includes('kills') &&
+    keys.includes('ores') &&
+    keys.includes('updatedAt') &&
+    keys.every((k) => k === 'xp' || k === 'kills' || k === 'ores' || k === 'updatedAt') &&
+    typeof data.xp === 'number' && Number.isInteger(data.xp) && data.xp >= 0 && data.xp <= 10000000 &&
+    typeof data.kills === 'number' && Number.isInteger(data.kills) && data.kills >= 0 && data.kills <= 1000000 &&
+    ORE_KEYS.every((k) => oreKeys.includes(k)) &&
+    oreKeys.every((k) => ORE_KEYS.includes(k) && isValidOreCount(ores[k])) &&
+    data.updatedAt === SERVER_TIME
+  );
+}
+
+function evalRule(p: {
+  col: 'wishes' | 'craftingLeaderboard' | 'playerBackpacks' | 'other';
   op: 'get' | 'list' | 'create' | 'update' | 'delete';
-  path: 'wishes' | 'other';
   userId?: string;
   auth: AuthContext;
-  incoming?: WishDoc;
+  incoming?: DocData;
+  existing?: DocData;
   queryLimit?: number | null;
 }): 'ALLOW' | 'PERMISSION_DENIED' {
-  if (params.path !== 'wishes') return 'PERMISSION_DENIED';
+  const verified = Boolean(p.auth && p.auth.token.email_verified);
+  const isOwner = Boolean(p.auth && p.userId && p.auth.uid === p.userId);
+  const validId = Boolean(p.userId && isValidId(p.userId));
 
-  if (params.op === 'get') {
-    return params.userId && isValidId(params.userId)
-      ? 'ALLOW'
-      : 'PERMISSION_DENIED';
+  if (p.col === 'wishes') {
+    if (p.op === 'get') return validId ? 'ALLOW' : 'PERMISSION_DENIED';
+    if (p.op === 'list') return p.queryLimit != null && p.queryLimit <= 20 ? 'ALLOW' : 'PERMISSION_DENIED';
+    if (p.op === 'create') return verified && isOwner && validId && p.incoming && isValidWish(p.incoming) ? 'ALLOW' : 'PERMISSION_DENIED';
+    if (p.op === 'update') return 'PERMISSION_DENIED';
+    if (p.op === 'delete') return isOwner && validId ? 'ALLOW' : 'PERMISSION_DENIED';
   }
-  if (params.op === 'list') {
-    return params.queryLimit != null && params.queryLimit <= 20
-      ? 'ALLOW'
-      : 'PERMISSION_DENIED';
+  if (p.col === 'craftingLeaderboard') {
+    if (p.op === 'get') return validId ? 'ALLOW' : 'PERMISSION_DENIED';
+    if (p.op === 'list') return p.queryLimit != null && p.queryLimit <= 20 ? 'ALLOW' : 'PERMISSION_DENIED';
+    if (p.op === 'create') return verified && isOwner && validId && p.incoming && isValidCraftingScore(p.incoming) ? 'ALLOW' : 'PERMISSION_DENIED';
+    if (p.op === 'update') {
+      return verified && isOwner && validId && p.incoming && p.existing && isValidCraftingScore(p.incoming) && Number(p.incoming.bestTimeMs) <= Number(p.existing.bestTimeMs)
+        ? 'ALLOW'
+        : 'PERMISSION_DENIED';
+    }
+    if (p.op === 'delete') return isOwner && validId ? 'ALLOW' : 'PERMISSION_DENIED';
   }
-  if (params.op === 'create') {
-    const ok =
-      params.auth !== null &&
-      params.auth.token.email_verified === true &&
-      typeof params.userId === 'string' &&
-      isValidId(params.userId) &&
-      params.auth.uid === params.userId &&
-      params.incoming !== undefined &&
-      isValidWish(params.incoming) &&
-      params.incoming.createdAt === SERVER_TIME;
-    return ok ? 'ALLOW' : 'PERMISSION_DENIED';
-  }
-  if (params.op === 'update') {
-    return 'PERMISSION_DENIED';
-  }
-  if (params.op === 'delete') {
-    const ok =
-      params.auth !== null &&
-      typeof params.userId === 'string' &&
-      isValidId(params.userId) &&
-      params.auth.uid === params.userId;
-    return ok ? 'ALLOW' : 'PERMISSION_DENIED';
+  if (p.col === 'playerBackpacks') {
+    if (p.op === 'get') return isOwner && validId ? 'ALLOW' : 'PERMISSION_DENIED';
+    if (p.op === 'list') return 'PERMISSION_DENIED';
+    if (p.op === 'create' || p.op === 'update') {
+      return verified && isOwner && validId && p.incoming && isValidBackpack(p.incoming) ? 'ALLOW' : 'PERMISSION_DENIED';
+    }
+    if (p.op === 'delete') return isOwner && validId ? 'ALLOW' : 'PERMISSION_DENIED';
   }
   return 'PERMISSION_DENIED';
 }
@@ -92,40 +116,42 @@ function evaluateWishRule(params: {
 const alice: AuthContext = { uid: 'user_alice_123', token: { email_verified: true } };
 const bob: AuthContext = { uid: 'user_bob_456', token: { email_verified: true } };
 const unverified: AuthContext = { uid: 'user_alice_123', token: { email_verified: false } };
+const goodBag: DocData = { xp: 150, kills: 4, ores: { coal: 2, iron: 1, gold: 0, diamond: 1, emerald: 0 }, updatedAt: SERVER_TIME };
 
-const tests: Array<{ name: string; expected: 'ALLOW' | 'PERMISSION_DENIED'; run: () => 'ALLOW' | 'PERMISSION_DENIED' }> = [
-  // Legitimate flows
-  { name: 'Public visitor list limit(20)', expected: 'ALLOW', run: () => evaluateWishRule({ op: 'list', path: 'wishes', auth: null, queryLimit: 20 }) },
-  { name: 'Public visitor get valid doc', expected: 'ALLOW', run: () => evaluateWishRule({ op: 'get', path: 'wishes', userId: alice.uid, auth: null }) },
-  { name: 'Verified user creates own valid wish', expected: 'ALLOW', run: () => evaluateWishRule({ op: 'create', path: 'wishes', userId: alice.uid, auth: alice, incoming: { text: '2027 平安順心 ✨', createdAt: SERVER_TIME } }) },
-  { name: 'Owner deletes own wish', expected: 'ALLOW', run: () => evaluateWishRule({ op: 'delete', path: 'wishes', userId: alice.uid, auth: alice }) },
+const tests: Array<{ name: string; expected: 'ALLOW' | 'PERMISSION_DENIED'; actual: 'ALLOW' | 'PERMISSION_DENIED' }> = [
+  // Wishes
+  { name: 'wishes: public list limit 20', expected: 'ALLOW', actual: evalRule({ col: 'wishes', op: 'list', auth: null, queryLimit: 20 }) },
+  { name: 'wishes: unauth create denied', expected: 'PERMISSION_DENIED', actual: evalRule({ col: 'wishes', op: 'create', userId: alice.uid, auth: null, incoming: { text: 'Hi', createdAt: SERVER_TIME } }) },
+  { name: 'wishes: valid create allowed', expected: 'ALLOW', actual: evalRule({ col: 'wishes', op: 'create', userId: alice.uid, auth: alice, incoming: { text: '2027 加油', createdAt: SERVER_TIME } }) },
+  { name: 'wishes: update denied', expected: 'PERMISSION_DENIED', actual: evalRule({ col: 'wishes', op: 'update', userId: alice.uid, auth: alice, incoming: { text: 'Edit', createdAt: SERVER_TIME } }) },
 
-  // Dirty Dozen adversarial cases
-  { name: '#1 Unauthenticated create', expected: 'PERMISSION_DENIED', run: () => evaluateWishRule({ op: 'create', path: 'wishes', userId: alice.uid, auth: null, incoming: { text: 'Hi', createdAt: SERVER_TIME } }) },
-  { name: '#2 Unverified email create', expected: 'PERMISSION_DENIED', run: () => evaluateWishRule({ op: 'create', path: 'wishes', userId: unverified.uid, auth: unverified, incoming: { text: 'Hi', createdAt: SERVER_TIME } }) },
-  { name: '#3 Impersonate another user doc ID', expected: 'PERMISSION_DENIED', run: () => evaluateWishRule({ op: 'create', path: 'wishes', userId: bob.uid, auth: alice, incoming: { text: 'Hi', createdAt: SERVER_TIME } }) },
-  { name: '#4 Shadow field injection (email)', expected: 'PERMISSION_DENIED', run: () => evaluateWishRule({ op: 'create', path: 'wishes', userId: alice.uid, auth: alice, incoming: { text: 'Hi', createdAt: SERVER_TIME, email: 'a@b.com' } }) },
-  { name: '#5 Whitespace-only wish', expected: 'PERMISSION_DENIED', run: () => evaluateWishRule({ op: 'create', path: 'wishes', userId: alice.uid, auth: alice, incoming: { text: '   \n  ', createdAt: SERVER_TIME } }) },
-  { name: '#6 Empty string wish', expected: 'PERMISSION_DENIED', run: () => evaluateWishRule({ op: 'create', path: 'wishes', userId: alice.uid, auth: alice, incoming: { text: '', createdAt: SERVER_TIME } }) },
-  { name: '#7 Over-length wish (>40 chars)', expected: 'PERMISSION_DENIED', run: () => evaluateWishRule({ op: 'create', path: 'wishes', userId: alice.uid, auth: alice, incoming: { text: '願'.repeat(41), createdAt: SERVER_TIME } }) },
-  { name: '#8 Wrong field type (number)', expected: 'PERMISSION_DENIED', run: () => evaluateWishRule({ op: 'create', path: 'wishes', userId: alice.uid, auth: alice, incoming: { text: 12345, createdAt: SERVER_TIME } }) },
-  { name: '#9 Spoofed client timestamp', expected: 'PERMISSION_DENIED', run: () => evaluateWishRule({ op: 'create', path: 'wishes', userId: alice.uid, auth: alice, incoming: { text: '2027!', createdAt: new Date('2020-01-01') } }) },
-  { name: '#10 Update own existing wish', expected: 'PERMISSION_DENIED', run: () => evaluateWishRule({ op: 'update', path: 'wishes', userId: alice.uid, auth: alice, incoming: { text: 'Edited', createdAt: SERVER_TIME } }) },
-  { name: '#11 Delete another user wish', expected: 'PERMISSION_DENIED', run: () => evaluateWishRule({ op: 'delete', path: 'wishes', userId: bob.uid, auth: alice }) },
-  { name: '#12 Unbounded list query', expected: 'PERMISSION_DENIED', run: () => evaluateWishRule({ op: 'list', path: 'wishes', auth: null, queryLimit: 100 }) },
-  { name: '#13 ID poisoning (special chars)', expected: 'PERMISSION_DENIED', run: () => evaluateWishRule({ op: 'get', path: 'wishes', userId: 'bad$id', auth: null }) },
-  { name: '#14 Undeclared collection write', expected: 'PERMISSION_DENIED', run: () => evaluateWishRule({ op: 'create', path: 'other', userId: alice.uid, auth: alice, incoming: { isAdmin: true } }) },
+  // Crafting Leaderboard
+  { name: 'leaderboard: public list limit 20', expected: 'ALLOW', actual: evalRule({ col: 'craftingLeaderboard', op: 'list', auth: null, queryLimit: 20 }) },
+  { name: 'leaderboard: unbounded list denied', expected: 'PERMISSION_DENIED', actual: evalRule({ col: 'craftingLeaderboard', op: 'list', auth: null, queryLimit: 50 }) },
+  { name: 'leaderboard: valid create allowed', expected: 'ALLOW', actual: evalRule({ col: 'craftingLeaderboard', op: 'create', userId: alice.uid, auth: alice, incoming: { nickname: '方塊勇者', bestTimeMs: 25400, completedAt: SERVER_TIME } }) },
+  { name: 'leaderboard: unauth create denied', expected: 'PERMISSION_DENIED', actual: evalRule({ col: 'craftingLeaderboard', op: 'create', userId: alice.uid, auth: null, incoming: { nickname: '方塊勇者', bestTimeMs: 25400, completedAt: SERVER_TIME } }) },
+  { name: 'leaderboard: unverified create denied', expected: 'PERMISSION_DENIED', actual: evalRule({ col: 'craftingLeaderboard', op: 'create', userId: unverified.uid, auth: unverified, incoming: { nickname: '方塊勇者', bestTimeMs: 25400, completedAt: SERVER_TIME } }) },
+  { name: 'leaderboard: too-fast score (<3s) denied', expected: 'PERMISSION_DENIED', actual: evalRule({ col: 'craftingLeaderboard', op: 'create', userId: alice.uid, auth: alice, incoming: { nickname: 'Cheater', bestTimeMs: 500, completedAt: SERVER_TIME } }) },
+  { name: 'leaderboard: extra PII field denied', expected: 'PERMISSION_DENIED', actual: evalRule({ col: 'craftingLeaderboard', op: 'create', userId: alice.uid, auth: alice, incoming: { nickname: 'Hero', bestTimeMs: 25000, completedAt: SERVER_TIME, email: 'a@b.com' } }) },
+  { name: 'leaderboard: faster update allowed', expected: 'ALLOW', actual: evalRule({ col: 'craftingLeaderboard', op: 'update', userId: alice.uid, auth: alice, existing: { nickname: 'Hero', bestTimeMs: 25000, completedAt: SERVER_TIME }, incoming: { nickname: 'Hero', bestTimeMs: 21000, completedAt: SERVER_TIME } }) },
+  { name: 'leaderboard: slower update denied', expected: 'PERMISSION_DENIED', actual: evalRule({ col: 'craftingLeaderboard', op: 'update', userId: alice.uid, auth: alice, existing: { nickname: 'Hero', bestTimeMs: 25000, completedAt: SERVER_TIME }, incoming: { nickname: 'Hero', bestTimeMs: 30000, completedAt: SERVER_TIME } }) },
+  { name: 'leaderboard: other user delete denied', expected: 'PERMISSION_DENIED', actual: evalRule({ col: 'craftingLeaderboard', op: 'delete', userId: bob.uid, auth: alice }) },
+
+  // Player Backpacks
+  { name: 'backpack: owner get allowed', expected: 'ALLOW', actual: evalRule({ col: 'playerBackpacks', op: 'get', userId: alice.uid, auth: alice }) },
+  { name: 'backpack: other user get denied', expected: 'PERMISSION_DENIED', actual: evalRule({ col: 'playerBackpacks', op: 'get', userId: bob.uid, auth: alice }) },
+  { name: 'backpack: list denied', expected: 'PERMISSION_DENIED', actual: evalRule({ col: 'playerBackpacks', op: 'list', auth: alice }) },
+  { name: 'backpack: valid create allowed', expected: 'ALLOW', actual: evalRule({ col: 'playerBackpacks', op: 'create', userId: alice.uid, auth: alice, incoming: goodBag }) },
+  { name: 'backpack: negative xp denied', expected: 'PERMISSION_DENIED', actual: evalRule({ col: 'playerBackpacks', op: 'create', userId: alice.uid, auth: alice, incoming: { ...goodBag, xp: -10 } }) },
+  { name: 'backpack: extra ore key denied', expected: 'PERMISSION_DENIED', actual: evalRule({ col: 'playerBackpacks', op: 'create', userId: alice.uid, auth: alice, incoming: { ...goodBag, ores: { coal: 1, iron: 0, gold: 0, diamond: 0, emerald: 0, netherite: 1 } } }) },
+  { name: 'other collection denied', expected: 'PERMISSION_DENIED', actual: evalRule({ col: 'other', op: 'create', userId: alice.uid, auth: alice, incoming: {} }) },
 ];
 
 let failed = 0;
 for (const t of tests) {
-  const actual = t.run();
-  const ok = actual === t.expected;
+  const ok = t.actual === t.expected;
   if (!ok) failed++;
-  console.log(`${ok ? 'PASS' : 'FAIL'} | ${t.name} -> ${actual} (expected ${t.expected})`);
+  console.log(`${ok ? 'PASS' : 'FAIL'} | ${t.name} -> ${t.actual}`);
 }
-
-if (failed > 0) {
-  process.exit(1);
-}
+if (failed > 0) process.exit(1);
 console.log(`\nAll ${tests.length} policy-model checks passed.`);

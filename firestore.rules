@@ -18,6 +18,10 @@ service cloud.firestore {
       return request.resource.data;
     }
 
+    function existing() {
+      return resource.data;
+    }
+
     function isSignedIn() {
       return request.auth != null;
     }
@@ -30,9 +34,7 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
-    // Strict validation blueprint matching firebase-blueprint.json (Wish entity).
-    // Fields permitted ONLY: text (1-40 chars, non-blank) and createdAt (server timestamp).
-    // Zero PII (no name, email, phone, address, or UID field) is permitted in this document.
+    // Strict validation blueprint for Wish (firebase-blueprint.json).
     function isValidWish(data) {
       return data.keys().hasAll(['text', 'createdAt'])
         && data.keys().hasOnly(['text', 'createdAt'])
@@ -43,23 +45,101 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    // Strict validation blueprint for CraftingScore (firebase-blueprint.json).
+    function isValidCraftingScore(data) {
+      return data.keys().hasAll(['nickname', 'bestTimeMs', 'completedAt'])
+        && data.keys().hasOnly(['nickname', 'bestTimeMs', 'completedAt'])
+        && data.nickname is string
+        && data.nickname.size() >= 1
+        && data.nickname.size() <= 16
+        && data.nickname.trim().size() >= 1
+        && data.bestTimeMs is number
+        && data.bestTimeMs >= 3000
+        && data.bestTimeMs <= 3600000
+        && data.completedAt is timestamp;
+    }
+
+    function isValidOreCount(value) {
+      return value is int && value >= 0 && value <= 1000000;
+    }
+
+    // Strict validation blueprint for PlayerBackpack (firebase-blueprint.json).
+    function isValidBackpack(data) {
+      return data.keys().hasAll(['xp', 'kills', 'ores', 'updatedAt'])
+        && data.keys().hasOnly(['xp', 'kills', 'ores', 'updatedAt'])
+        && data.xp is int
+        && data.xp >= 0
+        && data.xp <= 10000000
+        && data.kills is int
+        && data.kills >= 0
+        && data.kills <= 1000000
+        && data.ores is map
+        && data.ores.keys().hasAll(['coal', 'iron', 'gold', 'diamond', 'emerald'])
+        && data.ores.keys().hasOnly(['coal', 'iron', 'gold', 'diamond', 'emerald'])
+        && isValidOreCount(data.ores.coal)
+        && isValidOreCount(data.ores.iron)
+        && isValidOreCount(data.ores.gold)
+        && isValidOreCount(data.ores.diamond)
+        && isValidOreCount(data.ores.emerald)
+        && data.updatedAt is timestamp;
+    }
+
     // Public New Year Wishing Tree (one wish per verified Google account, doc ID = UID).
     match /wishes/{userId} {
-      // Public visitors can read wishes (no PII is stored in this collection).
       allow get: if isValidId(userId);
       allow list: if request.query.limit != null && request.query.limit <= 20;
 
-      // Verified Google users may create only their own wish with server timestamp.
       allow create: if isVerifiedUser()
         && isValidId(userId)
         && request.auth.uid == userId
         && isValidWish(incoming())
         && incoming().createdAt == request.time;
 
-      // Immutable: updates are rejected; delete and recreate instead.
       allow update: if false;
 
-      // Only the author (matching UID) may delete their own wish.
+      allow delete: if isOwner(userId) && isValidId(userId);
+    }
+
+    // Public Crafting Trial live leaderboard (best time per verified Google account).
+    match /craftingLeaderboard/{userId} {
+      allow get: if isValidId(userId);
+      allow list: if request.query.limit != null && request.query.limit <= 20;
+
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidCraftingScore(incoming())
+        && incoming().completedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidCraftingScore(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['nickname', 'bestTimeMs', 'completedAt'])
+        && incoming().bestTimeMs <= existing().bestTimeMs
+        && incoming().completedAt == request.time;
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+    }
+
+    // Private Adventure Backpack stats (owner read/write only; no list allowed).
+    match /playerBackpacks/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidBackpack(incoming())
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidBackpack(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['xp', 'kills', 'ores', 'updatedAt'])
+        && incoming().updatedAt == request.time;
+
       allow delete: if isOwner(userId) && isValidId(userId);
     }
   }
